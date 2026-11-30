@@ -1,0 +1,1185 @@
+\documentclass[11pt,a4paper]{article}
+
+%% ── Packages ───────────────────────────────────────────────────────────────
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{mathtools}
+\usepackage[colorlinks=true,linkcolor=blue!70!black,citecolor=blue!70!black,urlcolor=blue!70!black]{hyperref}
+\usepackage{geometry}
+\geometry{margin=1.15in}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc}
+\usepackage{tcolorbox}
+\tcbuselibrary{skins,breakable}
+\usepackage{array}
+\usepackage{multirow}
+
+%% ── Theorem environments ────────────────────────────────────────────────────
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{proposition}[theorem]{Proposition}
+
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{example}[theorem]{Example}
+\newtheorem{remark}[theorem]{Remark}
+
+%% ── Coloured boxes ──────────────────────────────────────────────────────────
+\tcbset{
+  intuitionbox/.style={
+    enhanced, breakable,
+    colback=blue!4, colframe=blue!40!black,
+    fonttitle=\bfseries, title=#1,
+    left=6pt, right=6pt, top=4pt, bottom=4pt,
+  },
+  examplebox/.style={
+    enhanced, breakable,
+    colback=green!4, colframe=green!50!black,
+    fonttitle=\bfseries, title=#1,
+    left=6pt, right=6pt, top=4pt, bottom=4pt,
+  },
+  keybox/.style={
+    enhanced,
+    colback=orange!6, colframe=orange!60!black,
+    fonttitle=\bfseries, title=#1,
+    left=6pt, right=6pt, top=4pt, bottom=4pt,
+  },
+}
+
+%% ── Lean listing style ──────────────────────────────────────────────────────
+\lstdefinelanguage{Lean4}{
+  keywords={def,theorem,lemma,structure,namespace,end,import,open,
+             where,fun,by,exact,apply,intro,rcases,obtain,simp,
+             rfl,omega,linarith,nlinarith,positivity,ring,
+             noncomputable,let,have,set,calc,refine,cases,induction,
+             match,if,then,else,true,false,Bool,Prop,Fin,
+             some,none,class,instance,decide},
+  sensitive=true,
+  morecomment=[l]{--},
+  morestring=[b]",
+}
+\lstset{
+  language=Lean4,
+  basicstyle=\small\ttfamily,
+  keywordstyle=\bfseries\color{blue!70!black},
+  commentstyle=\itshape\color{gray!80},
+  stringstyle=\color{orange!80!black},
+  frame=single,
+  framerule=0.4pt,
+  rulecolor=\color{gray!40},
+  backgroundcolor=\color{gray!5},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  xleftmargin=1.5em,
+  framexleftmargin=1.2em,
+  breaklines=true,
+  captionpos=b,
+}
+
+%% ── Notation ────────────────────────────────────────────────────────────────
+\newcommand{\Eve}{\textsf{Eve}}
+\newcommand{\Adam}{\textsf{Adam}}
+\newcommand{\True}{\texttt{true}}
+\newcommand{\False}{\texttt{false}}
+\newcommand{\FinN}{\{0,\ldots,N{-}1\}}
+\newcommand{\Bellman}{T}
+\newcommand{\bigR}{R}
+\newcommand{\limprio}{\operatorname{LimMinPrio}}
+\newcommand{\val}{v}
+\newcommand{\stoprob}{\lambda}
+\newcommand{\N}{\mathbb{N}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\Q}{\mathbb{Q}}
+
+%% ── Title ───────────────────────────────────────────────────────────────────
+\title{\textbf{Parity Games in Polynomial Time}\\[6pt]
+       \large A Walkthrough of the Lean~4 Proof}
+\author{Mechanised in Lean~4 (anonymous)\\
+        \small Exposition written to accompany the source}
+\date{November 2026}
+
+\begin{document}
+\maketitle
+
+%% ── Abstract ────────────────────────────────────────────────────────────────
+\begin{abstract}
+We present and explain a \emph{machine-verified} proof, written in Lean~4 on top of
+Mathlib, that the winner of a parity game can be decided in polynomial time.
+The proof proceeds in two conceptually clean layers.
+
+\textbf{Mathematical layer.}  A \emph{stopping-game} relaxation is introduced: at each
+vertex the token stops with a small probability and collects a payoff.  A fixed-point
+(``Bellman'') argument shows that the stopping game has a unique value vector~$v$; a
+key energy estimate then shows that $v$ is always far from $1/2$.  The side of the gap
+encodes who wins the original parity game, and the optimal strategies of the stopping
+game are winning strategies for the parity game.  Positional determinacy falls out as
+a corollary.
+
+\textbf{Algorithmic layer.}  The value vector $v$ is never computed explicitly.
+Instead, an \emph{extremal sign oracle} from the upstream OpenAI Lean development of
+strongly polynomial linear programming is invoked: a fixed bit-machine recovers
+the sign of a hidden cost vector given only oracle access at its minimisers.
+Plugging the parity game's Bellman comparison as a cheap oracle yields a
+polynomial-time algorithm, expressed as a Mathlib Turing-machine computation.
+
+The entire proof uses only three standard axioms: propositional extensionality,
+function extensionality, and the axiom of choice.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Introduction}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\subsection{What is a parity game?}
+
+A \emph{parity game} is a two-player game played on a finite directed graph.  Think of
+it as a board game where a token sits on some vertex and two players --- $\Eve$ and
+$\Adam$ --- take turns moving it along edges.  The game \emph{never ends}: it goes on
+for infinitely many steps, and the winner is determined not by reaching a goal state,
+but by the long-run behaviour of the path.
+
+Each vertex carries two labels:
+\begin{itemize}
+  \item an \emph{owner} ($\Eve$ or $\Adam$) --- the owner of the current vertex gets
+        to choose the next move;
+  \item a \emph{priority} --- a non-negative integer.
+\end{itemize}
+
+\noindent After an infinite play, look at all the priorities that were visited
+\emph{infinitely often}.  The \emph{minimum} of those priorities decides the winner:
+if it is even, \Eve{} wins; if odd, \Adam{} wins.
+(This is the \emph{min-parity} convention used in the Lean proof.)
+
+\begin{tcolorbox}[examplebox={Running example (used throughout)}]
+Consider the following game on 4 vertices:
+
+\medskip
+\begin{center}
+\begin{tikzpicture}[
+    every node/.style={draw, circle, minimum size=8mm, font=\small\sffamily},
+    eve/.style={fill=blue!15},
+    adam/.style={fill=red!15, regular polygon, regular polygon sides=4,
+                 minimum size=10mm},
+    ->,>=Stealth, thick,
+  ]
+  \node[eve]  (0) at (0,0)   {\textbf{0}};
+  \node[adam] (1) at (2.5,0) {\textbf{1}};
+  \node[eve]  (2) at (5,0)   {\textbf{2}};
+  \node[adam] (3) at (2.5,-2){\textbf{3}};
+
+  \draw (0) -- node[above,draw=none,font=\footnotesize]{} (1);
+  \draw[bend left=20] (1) to (2);
+  \draw[bend left=20] (2) to (1);
+  \draw (1) -- (3);
+  \draw (3) edge[loop below] (3);
+\end{tikzpicture}
+\end{center}
+
+\smallskip
+\begin{center}
+\begin{tabular}{cccl}
+\toprule
+Vertex & Owner & Priority & Successors \\
+\midrule
+0 (circle) & \Eve  & 2 & $\{1\}$ \\
+1 (square)  & \Adam & 3 & $\{2, 3\}$ \\
+2 (circle) & \Eve  & 1 & $\{1\}$ \\
+3 (square)  & \Adam & 0 & $\{3\}$ (self-loop) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\smallskip
+Starting from vertex~0, \Eve{} must move to~1.  Then \Adam{} chooses: go to~2, or go
+to~3 and loop forever.
+\begin{itemize}
+  \item If \Adam{} goes to~3: the play is $0,1,3,3,3,\ldots$ The only priority visited
+        infinitely often is~0 (even), so \Eve{} \emph{wins}.
+  \item If \Adam{} bounces between 2 and 1: the play is $0,1,2,1,2,\ldots$  The
+        priorities seen infinitely often are $\{3,1\}$; the minimum is~1 (odd), so
+        \Adam{} \emph{wins}.
+\end{itemize}
+So from vertex~0, \Adam{} should bounce (priority~1 is bad for \Eve).
+Hence \textbf{\Adam{} wins from vertex~0}.  But what about vertex~2?  \Eve{} moves
+back to~1, and again \Adam{} bounces, keeping priority~1 as the minimum.
+\textbf{\Adam{} wins from every vertex}.
+\end{tcolorbox}
+
+\subsection{Why is this hard and why does it matter?}
+
+Parity games sit at the core of formal verification.
+Model-checking for the $\mu$-calculus, satisfiability of alternating-time logics, and
+synthesis of reactive programs all reduce to solving parity games in polynomial time.
+So an efficient algorithm for parity games is an efficient backend for a broad class of
+verification tools.
+
+The question of whether parity games lie in $\mathsf{P}$ (polynomial time in the number
+of vertices and priorities) was open for decades.  Quasi-polynomial algorithms appeared
+in 2017, and polynomial-time algorithms were finally found.  This project provides a
+\emph{machine-verified} Lean~4 proof of the polynomial-time result.
+
+\subsection{The remarkable fact: positional strategies suffice}
+
+One might think that to win an infinite game you need to remember where you have been
+--- a \emph{history-dependent} strategy.  Surprisingly, for parity games this is never
+necessary: each player has an \emph{optimal positional strategy}, one that chooses the
+next move based only on the current vertex, not the past.  This is called
+\emph{positional determinacy} and it is one of the key results proved along the way.
+
+\subsection{The main theorem in Lean}
+
+\begin{lstlisting}[caption={Final statement in \texttt{ParityGames/Proc/Main.lean}}]
+theorem parityGames_in_P :
+    Nonempty (Turing.TM2ComputableInPolyTime GameInstance.encode
+      (fun b : Bool => [b]) GameInstance.winner)
+\end{lstlisting}
+
+This asserts the existence of a Mathlib Turing machine that, given a parity game and a
+start vertex encoded as a bit string, outputs \texttt{true} if \Eve{} wins and
+\texttt{false} if \Adam{} wins, in time polynomial in the length of the encoding.
+
+\subsection{Proof overview}
+
+\begin{center}
+\begin{tikzpicture}[
+    box/.style={draw, rounded corners=4pt, fill=white, text width=4.5cm,
+                align=center, minimum height=1.1cm, font=\small},
+    arr/.style={->,>=Stealth, thick},
+  ]
+  \node[box, fill=blue!8]  (basic)  at (0,5)
+    {\S\ref{sec:basic}\\Games, plays, strategies};
+  \node[box, fill=blue!8]  (disc)   at (0,3)
+    {\S\ref{sec:discount}\\Stopping game \& Bellman value};
+  \node[box, fill=blue!12] (det)    at (0,1)
+    {\S\ref{sec:det}\\Positional determinacy};
+  \node[box, fill=blue!8]  (gen)    at (5,3)
+    {\S\ref{sec:general}\\History $=$ positional};
+  \node[box, fill=orange!10](sign)  at (5,1)
+    {\S\ref{sec:sign}\\Sign oracle consistency};
+  \node[box, fill=orange!10](oracle)at (5,-1)
+    {\S\ref{sec:oracle}\\Oracle theorem};
+  \node[box, fill=green!10] (proc)  at (2.5,-2.5)
+    {\S\ref{sec:proc}\\Procedures \& Turing machine};
+
+  \draw[arr] (basic)  -- (disc);
+  \draw[arr] (disc)   -- (det);
+  \draw[arr] (det)    -- (gen);
+  \draw[arr] (det)    -- (sign);
+  \draw[arr] (sign)   -- (oracle);
+  \draw[arr] (oracle) -- (proc);
+  \draw[arr] (gen)    -- (proc);
+\end{tikzpicture}
+\end{center}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Basic Definitions}
+\label{sec:basic}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\subsection{Parity games in Lean}
+
+In the Lean code, the vertex set is $\operatorname{Fin}(N) = \{0,1,\ldots,N-1\}$.
+
+\begin{definition}[Parity game, \texttt{Basic.lean}]
+A \emph{parity game} on $N$ vertices is a structure with four fields:
+\begin{itemize}[noitemsep]
+  \item $\operatorname{even}(v) \in \{\True, \False\}$: ownership
+        (\Eve{} owns $v$ when $\operatorname{even}(v) = \True$);
+  \item $\operatorname{prio}(v) \in \N$: the priority of vertex $v$;
+  \item $\operatorname{edge}(v,w) \in \{\True, \False\}$: is there an edge from $v$ to $w$?
+  \item $\operatorname{total}$: every vertex has at least one outgoing edge (the game never gets stuck).
+\end{itemize}
+\end{definition}
+
+\begin{lstlisting}[caption={Game definition in Lean}]
+structure ParityGame (N : Nat) where
+  even  : Fin N -> Bool        -- owner: true = Eve
+  prio  : Fin N -> Nat         -- priority label
+  edge  : Fin N -> Fin N -> Bool
+  total : forall v, exists w, edge v w = true
+\end{lstlisting}
+
+\subsection{Plays and the winning condition}
+
+\begin{definition}[Infinite play]
+An \emph{infinite play} is a function $\rho : \N \to \FinN$ such that
+$\operatorname{edge}(\rho(k), \rho(k+1)) = \True$ for every step $k$.
+\end{definition}
+
+\begin{definition}[Limit-min priority]
+Given an infinite play $\rho$, the \emph{limit-min priority} is the \emph{smallest}
+priority that appears infinitely often along the play.  Formally,
+$\limprio(\rho, q)$ holds when:
+\begin{align*}
+  &\text{(visited infinitely often)} && \forall K,\ \exists k \geq K,\ \operatorname{prio}(\rho(k)) = q,\\
+  &\text{(it is minimal)}            && \exists K,\ \forall k \geq K,\ q \leq \operatorname{prio}(\rho(k)).
+\end{align*}
+The second condition says: eventually the play never visits anything smaller than $q$.
+\end{definition}
+
+\begin{tcolorbox}[intuitionbox={Intuition: why the minimum?}]
+Imagine the priority labels as ``levels of danger'' (for \Adam).  Low even priorities
+are very dangerous for \Adam; low odd priorities are very dangerous for \Eve.
+If the \emph{minimum} priority seen infinitely often is even, it means the play keeps
+returning to an even-labelled region --- a good outcome for \Eve{} in the long run.
+Tracking the \emph{minimum} rather than, say, the last priority makes the winning
+condition \emph{determined}: one player always has a strategy to force the minimum to
+land on their preferred parity.
+\end{tcolorbox}
+
+\begin{lemma}[Existence and uniqueness of the limit-min priority]
+Every infinite play has a \emph{unique} limit-min priority.
+\end{lemma}
+\begin{proof}
+\emph{Existence.}  The vertex set is finite, so by the pigeonhole principle some vertex
+$y$ is visited infinitely often.  Its priority $\operatorname{prio}(y)$ is therefore a priority
+visited infinitely often.  Among all such priorities, take the smallest.
+
+\emph{Uniqueness.}  If $q$ and $q'$ both satisfy the definition, then each is
+eventually a lower bound on the sequence, and each is visited infinitely often.  So
+$q \leq q'$ (from the lower-bound property of $q$) and $q' \leq q$ (symmetrically),
+giving $q = q'$.
+\end{proof}
+
+\begin{corollary}
+Every infinite play is won by exactly one player.
+\end{corollary}
+
+\subsection{Positional strategies}
+
+\begin{definition}[Positional strategy]
+A \emph{positional strategy} $\sigma$ assigns to each vertex $v$ a fixed successor
+$\sigma.\operatorname{next}(v)$ with $\operatorname{edge}(v, \sigma.\operatorname{next}(v)) = \True$.  It ignores all
+history.
+A play $\rho$ is \emph{consistent} with $\sigma$ for \Eve{} when at every \Eve-owned
+vertex, $\rho$ follows $\sigma$: $\rho(k+1) = \sigma.\operatorname{next}(\rho(k))$ whenever
+$\operatorname{even}(\rho(k)) = \True$.
+\end{definition}
+
+\begin{definition}[Winning from a vertex]
+\Eve{} \emph{wins from vertex $a$} ($\operatorname{EvenWins}(a)$) when she has a positional
+strategy $\sigma$ such that every play from $a$ consistent with $\sigma$ is won by
+\Eve{}, regardless of what \Adam{} does.
+\end{definition}
+
+\begin{lemma}[Two players cannot both win]
+For any vertex $a$: it is impossible that both $\operatorname{EvenWins}(a)$ and $\operatorname{OddWins}(a)$.
+\end{lemma}
+\begin{proof}
+If both had winning strategies $\sigma, \tau$, consider the \emph{joint play}: \Eve{}
+follows $\sigma$, \Adam{} follows $\tau$.  By definition, \Eve{} wins this joint play
+(via $\sigma$) and \Adam{} also wins it (via $\tau$).  But a play is won by exactly one
+player --- contradiction.
+\end{proof}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{The Stopping Game and Its Value}
+\label{sec:discount}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+This section is the mathematical heart of the proof.  We introduce a modified game
+(the \emph{stopping game}) that is easier to analyze, then show its solution tells us
+who wins the original parity game.
+
+\subsection{The key idea: make vertices ``sticky'' by priority}
+
+\begin{tcolorbox}[intuitionbox={The stopping-game idea}]
+Modify the parity game as follows: at each step, before the current player moves, flip
+a coin.  With a small probability $\stoprob_v$ (depending on the \emph{priority} of
+the current vertex $v$), the game \emph{stops} immediately and pays out a reward: $1$
+for \Eve{} if the priority is even, $0$ if the priority is odd.  With probability
+$1 - \stoprob_v$, the game continues normally.
+
+The key design choice: low-priority vertices have \emph{much higher} stopping
+probability.  Specifically, with base rate $t = \frac{1}{8N}$:
+\[
+  \stoprob_v \;=\; t^{\operatorname{prio}(v)+1}.
+\]
+Priority~0 stops with probability $t$, priority~1 with probability $t^2$, priority~2
+with $t^3$, etc.  Since $t < 1$, lower priorities stop \emph{exponentially more often}.
+
+The intuition: if the game keeps visiting a low even-priority vertex (good for \Eve),
+it will eventually stop there and pay out~$1$.  If it keeps visiting a low odd-priority
+vertex (bad for \Eve), it will eventually stop there and pay out~$0$.
+\end{tcolorbox}
+
+\subsection{Formal setup}
+
+Fix a parity game $G$ on $N \geq 1$ vertices.  Set:
+\[
+  t \;=\; \frac{1}{8N}, \qquad
+  \stoprob_v \;=\; t^{\operatorname{prio}(v)+1}, \qquad
+  r_v \;=\; \begin{cases} 1 & \operatorname{prio}(v) \text{ even,} \\ 0 & \text{odd.} \end{cases}
+\]
+Notice that $t \cdot N = \frac{1}{8}$ --- this exact relation is used repeatedly.
+
+The \emph{value at vertex $v$ when the next vertex has value $y$} is:
+\[
+  \operatorname{step}_v(y) \;=\; \underbrace{\stoprob_v \cdot r_v}_{\text{stop \& pay}}
+                      \;+\; \underbrace{(1 - \stoprob_v) \cdot y}_{\text{continue}}.
+\]
+
+\begin{tcolorbox}[examplebox={Running example: stopping probabilities}]
+In our 4-vertex game with $N=4$ and $t = 1/32$:
+
+\medskip
+\begin{center}
+\begin{tabular}{ccccc}
+\toprule
+Vertex & Priority & $\stoprob_v = t^{p+1}$ & Reward $r_v$ & $\operatorname{step}_v(y)$ \\
+\midrule
+0 & 2 & $(1/32)^3 \approx 3\times10^{-5}$ & 1 & $\approx 3\times10^{-5} + (1-3\times10^{-5})\,y$ \\
+1 & 3 & $(1/32)^4 \approx 10^{-6}$ & 0 & $\approx (1-10^{-6})\,y$ \\
+2 & 1 & $(1/32)^2 \approx 10^{-3}$ & 0 & $\approx (1-10^{-3})\,y$ \\
+3 & 0 & $(1/32)^1 \approx 0.031$ & 1 & $\approx 0.031 + 0.969\,y$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\smallskip
+Vertex~3 has the highest stopping probability and an even priority (reward~1 for \Eve).
+The self-looping play $3,3,3,\ldots$ keeps landing on vertex~3, which has a large chance
+of stopping and paying~$1$.  So from vertex~3 the value should be close to~1 ---
+indeed the stopping game ``confirms'' \Eve{} wins there.
+\end{tcolorbox}
+
+\subsection{The Bellman operator and its fixed point}
+
+\begin{definition}[Bellman operator]
+Given a value vector $x : \FinN \to \R$, the \emph{Bellman operator}
+$\Bellman(x)$ computes, at each vertex $v$, the best stopping-game value that player $v$
+can guarantee in one step:
+\[
+  \Bellman(x)(v) \;=\; \begin{cases}
+    \displaystyle\max_{w:\,\operatorname{edge}(v,w)} \operatorname{step}_v(x(w)) & \text{\Eve{} owns } v,\\[6pt]
+    \displaystyle\min_{w:\,\operatorname{edge}(v,w)} \operatorname{step}_v(x(w)) & \text{\Adam{} owns } v.
+  \end{cases}
+\]
+\Eve{} maximises (she wants to move to the most valuable successor); \Adam{} minimises.
+\end{definition}
+
+A \emph{value vector} $v$ is a fixed point: $\Bellman(v) = v$.  At such a point, the
+value at each vertex is exactly what a rational player could guarantee in one step.
+
+\begin{lemma}[$\Bellman$ is a contraction]
+For any two value vectors $x, y$ and any vertex $v$:
+\[
+  |\Bellman(x)(v) - \Bellman(y)(v)| \;\leq\; (1 - \stoprob_v)\,\|x - y\|_\infty.
+\]
+Since every $\stoprob_v > 0$, the global contraction factor $1 - \min_v \stoprob_v$ is
+strictly less than~$1$.
+\end{lemma}
+\begin{proof}
+The step operator $\operatorname{step}_v(y) = \stoprob_v r_v + (1-\stoprob_v) y$ is
+$(1-\stoprob_v)$-Lipschitz in $y$.  Taking max/min over successors can only decrease
+the difference.
+\end{proof}
+
+\begin{theorem}[Existence of the value, \texttt{Discount.lean}]\label{thm:exists_value}
+There is a unique $v : \FinN \to \R$ with $\Bellman(v) = v$ and $0 \leq v(i) \leq 1$
+for all $i$.
+\end{theorem}
+\begin{proof}
+By the \emph{Banach fixed-point theorem}: a contraction on a complete metric space has
+a unique fixed point.  Here the space is $\R^N$ with the $\sup$-norm, which is
+complete.  The bounds $[0,1]$ follow from the fixed-point equation: at the vertex $i_0$
+with the largest value, $v(i_0) = \Bellman(v)(i_0)$ can be at most $1$ (since
+$\operatorname{step}_v(y) \leq 1$ whenever $y \leq 1$); similarly the minimum is $\geq 0$.
+\end{proof}
+
+\subsection{The key energy estimate}
+
+This is the mathematical core of the entire proof.  It explains precisely why the value
+vector ends up far from $1/2$.
+
+We need a preliminary geometric lemma first.
+
+\begin{lemma}[Segment bound, \texttt{Discount.lean}]\label{lem:segment}
+Suppose a non-negative function $w$ drops by at most $\varepsilon$ at each step of a
+play segment of length $m$ staying inside a vertex set $S$:
+\[
+  w(\rho(k)) \;\leq\; \varepsilon + w(\rho(k+1)), \quad \text{for } k = 0,\ldots, m-1.
+\]
+Then the total drop is controlled by the \emph{size} of $S$, not by $m$:
+\[
+  w(\rho(0)) \;\leq\; w(\rho(m)) + \varepsilon \cdot |S|.
+\]
+\end{lemma}
+
+\begin{tcolorbox}[intuitionbox={Why $|S|$ and not $m$?}]
+If the segment visits the same vertex twice (say $\rho(k_0) = \rho(k_1)$ for $k_0 <
+k_1$), then $w$ at that vertex is the same both times (it only depends on the vertex).
+So the ``loop'' $k_0 \to k_1$ contributes \emph{zero} net drop.  We can short-cut it
+and reason only about the segment after $k_1$, which involves a \emph{strictly smaller}
+portion of $S$.  Repeating this argument, the total drop is bounded by $\varepsilon$
+times the number of distinct vertices visited --- which is at most $|S|$.
+\end{tcolorbox}
+
+\begin{proof}
+By strong induction on $m$.  If some vertex is revisited, skip the loop (the sub-segment
+from the revisit to the end is shorter and uses the same $S$; use the induction
+hypothesis).  If no vertex is revisited, remove the first vertex from $S$ (it cannot
+appear again), apply the induction hypothesis to the remaining $m-1$ steps in
+$S\setminus\{\rho(0)\}$, and add the one-step bound $w(\rho(0)) \leq \varepsilon +
+w(\rho(1))$.
+\end{proof}
+
+\begin{lemma}[Key estimate: ``loser's value is $\leq 1/4$'',
+              \texttt{Discount.lean}]\label{lem:loss_le_quarter}
+Let $w : \FinN \to [0,\infty)$ and $c : \FinN \to [0,1]$ where $c(i) = 0$ whenever
+$\operatorname{prio}(i) = q$.  Suppose that along a play $\rho$:
+\[
+  w(\rho(k)) \;\leq\; \stoprob_{\rho(k)} \cdot c(\rho(k))
+              \;+\; (1 - \stoprob_{\rho(k)}) \cdot w(\rho(k+1)),
+  \quad \forall k.
+\]
+If $q$ is the limit-min priority of $\rho$, then $w(\rho(0)) \leq \tfrac{1}{4}$.
+\end{lemma}
+
+\begin{tcolorbox}[intuitionbox={Reading the hypothesis}]
+The hypothesis says: the value $w$ never increases along the play by more than what the
+stopping probability times the reward could have provided.  In the parity game setting,
+$w$ will be the actual stopping-game value $v$ (or $1-v$), and $c$ will be the reward
+function.  The condition $c(i)=0$ when $\operatorname{prio}(i) = q$ captures that the minimum priority
+$q$ is odd (so its reward is zero) --- meaning the loser gets no payoff there.
+\end{tcolorbox}
+
+\begin{proof}[Proof (two-phase argument)]
+Let $\tau = t = \frac{1}{8N}$.  Since $q$ is the limit-min priority, there is a time
+$K$ after which \emph{no} priority $< q$ is ever visited.
+
+\medskip
+\textbf{Phase 1 (steps $0$ to $K$):} Before time $K$, any vertex $v$ satisfies
+$\stoprob_v \leq \tau$ (the stopping probability is at most the base rate).  So
+$\stoprob_v \cdot c(v) \leq \tau$, and the hypothesis gives
+$w(\rho(k)) \leq \tau + w(\rho(k+1))$.
+By the segment bound (Lemma~\ref{lem:segment}) with $S = \FinN$ and $|S| = N$:
+\[
+  w(\rho(0)) \;\leq\; w(\rho(K)) + \tau \cdot N \;=\; w(\rho(K)) + \tfrac{1}{8}.
+\]
+
+\textbf{Phase 2 (steps after $K$):} After time $K$, all visited priorities are $\geq
+q$, so:
+\begin{itemize}
+  \item If $\operatorname{prio}(v) = q$: then $c(v) = 0$ (by hypothesis), so the step contributes
+        nothing: $\stoprob_v \cdot c(v) = 0$.  The play is free to continue.
+  \item If $\operatorname{prio}(v) > q$: then $\stoprob_v \leq \tau^{q+2}$ (since the stopping
+        probability decreases exponentially with priority), so the step costs $\leq
+        \tau^{q+2}$.
+\end{itemize}
+In either case, each post-$K$ step drops $w$ by at most $\tau^{q+2}$.
+
+\medskip
+Now pick the vertex $\rho(k_1)$ with the \emph{maximum} $w$-value among all vertices
+visited after time $K$.  Since $q$ is visited infinitely often, there is a next visit
+to priority-$q$ at some time $k_2 > k_1$.  By the segment bound on steps $k_1$ to
+$k_2$:
+\[
+  w(\rho(k_1)) \;\leq\; w(\rho(k_2)) + \tau^{q+2} \cdot N
+               \;=\; w(\rho(k_2)) + \tau^{q+1} \cdot \tfrac{1}{8}.
+\]
+At time $k_2$: priority $q$ means $c(\rho(k_2)) = 0$, so the hypothesis reads
+\[
+  w(\rho(k_2)) \;\leq\; (1 - \tau^{q+1}) \cdot w(\rho(k_2+1))
+               \;\leq\; (1 - \tau^{q+1}) \cdot w(\rho(k_1))
+\]
+(using $w(\rho(k_2+1)) \leq w(\rho(k_1))$ by maximality).  Combining:
+\[
+  w(\rho(k_1)) \;\leq\; (1 - \tau^{q+1}) w(\rho(k_1)) + \tau^{q+1} \cdot \tfrac{1}{8}.
+\]
+Rearranging: $\tau^{q+1} \cdot w(\rho(k_1)) \leq \tau^{q+1} / 8$, so
+$w(\rho(k_1)) \leq \tfrac{1}{8}$.
+
+\medskip
+Since $\rho(K)$ is visited after time $K$, we have $w(\rho(K)) \leq w(\rho(k_1)) \leq
+\tfrac{1}{8}$.  Plugging into the Phase~1 bound:
+\[
+  w(\rho(0)) \;\leq\; \tfrac{1}{8} + \tfrac{1}{8} \;=\; \tfrac{1}{4}. \qedhere
+\]
+\end{proof}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Positional Determinacy}
+\label{sec:det}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\subsection{The value is far from 1/2}
+
+\begin{theorem}[Value dichotomy, \texttt{Determinacy.lean}]\label{thm:dichotomy}
+Let $v$ be the value vector from Theorem~\ref{thm:exists_value}.  For every vertex $a$:
+\[
+  \bigl(\tfrac{3}{4} \leq v(a)\bigr) \;\text{ xor }\; \bigl(v(a) \leq \tfrac{1}{4}\bigr).
+\]
+Moreover, $\tfrac{3}{4} \leq v(a)$ if and only if \Eve{} wins from $a$, and
+$v(a) \leq \tfrac{1}{4}$ if and only if \Adam{} wins from $a$.
+\end{theorem}
+
+\begin{tcolorbox}[keybox={The core insight}]
+The stopping-game value is \emph{never near $1/2$}.  It acts as a certificate: values
+$\geq 3/4$ mark \Eve's winning region, values $\leq 1/4$ mark \Adam's winning region.
+There is a gap of $1/2$ separating the two sides.
+\end{tcolorbox}
+
+\begin{proof}
+Define \Eve's optimal positional strategy:
+$\sigma^*$ moves from vertex $v$ to the successor $w$ maximising $\operatorname{step}_v(v(w))$
+(so $v(v) = \operatorname{step}_v(v(\sigma^*(v)))$ by the fixed-point equation).
+Similarly, $\tau^*$ moves to the successor minimising $\operatorname{step}_v(v(w))$.
+
+Consider the joint play $\rho = \operatorname{jointPlay}(\sigma^*, \tau^*, a)$ where both
+players follow their optimal strategies.  Let $q$ be the limit-min priority of $\rho$.
+
+\smallskip
+\textbf{Case: $q$ is even.}
+Because $\tau^*$ minimises at \Adam's vertices, the value is non-increasing along $\rho$
+at \Adam's steps (the step operator gives $\operatorname{step}_v(v(\tau^*(v))) = v(v)$, and \Adam{}
+does no better than $v$ at \Eve's vertices).  So:
+\[
+  \operatorname{step}_{\rho(k)}(v(\rho(k+1))) \;\leq\; v(\rho(k)) \quad \text{for all } k.
+\]
+Apply Lemma~\ref{lem:loss_le_quarter} to $w = 1 - v$, $c = 1 - r$ (note $(1-r)(i) =
+0$ when $\operatorname{prio}(i) = q$ is even, since $r(i) = 1$ there).  The lemma gives
+$1 - v(a) \leq 1/4$, i.e.\ $v(a) \geq 3/4$.
+
+Now take any play $\rho'$ from $a$ where \Eve{} follows $\sigma^*$.  For this play,
+$\operatorname{step}_{\rho'(k)}(v(\rho'(k+1))) \geq v(\rho'(k))$ (since $\sigma^*$ maximises at
+\Eve's steps, and $v$ satisfies the fixed-point equation at \Adam's steps).  If the
+limit-min priority $q'$ of $\rho'$ were odd, the lemma would give $v(a) \leq 1/4$,
+contradicting $v(a) \geq 3/4$.  So $q'$ is even, and \Eve{} wins $\rho'$.
+
+\textbf{Case: $q$ is odd} is symmetric (apply the lemma directly to $w = v$, $c = r$).
+\end{proof}
+
+\begin{corollary}[Positional determinacy, \texttt{Determinacy.lean}]\label{cor:det}
+For every parity game $G$ and every vertex $a$, either \Eve{} wins from $a$ or \Adam{}
+wins from $a$ (with positional strategies).
+\end{corollary}
+\begin{proof}
+Take any value vector $v$ (which exists by Theorem~\ref{thm:exists_value}) and apply
+the dichotomy.  The winning strategies are exactly $\sigma^*$ (for \Eve) and $\tau^*$
+(for \Adam).
+\end{proof}
+
+\begin{tcolorbox}[examplebox={Running example: computing the value}]
+For the 4-vertex game, let $N = 4$, $t = 1/32$.  The Bellman equations are:
+\begin{align*}
+  v(0) &= \operatorname{step}_0(v(1)) = \stoprob_0 \cdot 1 + (1-\stoprob_0)\,v(1)
+         \qquad\text{(\Eve{} owns 0, only successor is 1)}\\
+  v(1) &= \min\bigl(\operatorname{step}_1(v(2)),\ \operatorname{step}_1(v(3))\bigr)
+         \qquad\text{(\Adam{} minimises at 1)}\\
+  v(2) &= \operatorname{step}_2(v(1))
+         \qquad\text{(\Eve{} owns 2, only successor is 1)}\\
+  v(3) &= \operatorname{step}_3(v(3))
+         \qquad\text{(\Adam{} owns 3 with self-loop)}
+\end{align*}
+The last equation gives $v(3) = \stoprob_3 \cdot 1 + (1-\stoprob_3)\,v(3)$, so
+$\stoprob_3 \cdot v(3) = \stoprob_3$, hence $v(3) = 1$.
+
+Since $v(3) = 1$ and $\operatorname{step}_1(v(3)) = (1-\stoprob_1) \cdot 1 \approx 1$, while
+$\operatorname{step}_1(v(2))$ involves $v(2)$ which ultimately depends on $v(1)$,
+we get a system: solving it (which Lean does symbolically via the fixed point) yields
+$v(2) < v(3) = 1$.  \Adam{} at vertex~1 compares $\operatorname{step}_1(v(2))$ vs $\operatorname{step}_1(1)$ and
+picks the minimum --- he will prefer $v(2)$ if $v(2) < 1$, forcing $v(1)$ to be low.
+
+One can verify numerically that $v(1) \leq 1/4$ (since \Adam{} wins from~1 by bouncing
+between~1 and~2, keeping priority~1 as the minimum-inf-often priority, which is odd).
+Accordingly $v(1) \leq 1/4$ and $v(2) \leq 1/4$ as well.  But $v(3) = 1 \geq 3/4$:
+\Eve{} wins from~3.
+\end{tcolorbox}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{History-Dependent Strategies Change Nothing}
+\label{sec:general}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\begin{definition}[History-dependent strategy]
+A \emph{general strategy} $s$ reads the \emph{entire history} of the play (as a list
+of vertices, most recent first) and chooses the next move.  It may play differently
+depending on what happened earlier.
+\end{definition}
+
+\begin{tcolorbox}[intuitionbox={Why bother?}]
+In many infinite games, remembering history \emph{does} help.  For example, in a game
+where \Eve{} must visit vertex $A$ before vertex $B$, she needs to know whether she has
+already visited $A$.  Parity games are special: history is useless.  This is not
+obvious and requires proof.
+\end{tcolorbox}
+
+\begin{theorem}[Positional strategies suffice, \texttt{General.lean}]
+$\operatorname{EvenWins}(a)$ if and only if \Eve{} has a \emph{history-dependent} winning strategy
+from $a$.  The same holds for \Adam.
+\end{theorem}
+\begin{proof}
+Any positional strategy is trivially a history-dependent strategy (just ignore the
+history), so the ($\Rightarrow$) direction is immediate.
+
+For ($\Leftarrow$): suppose \Eve{} has some history-dependent strategy $s$ that wins
+from $a$.  By positional determinacy (Corollary~\ref{cor:det}), either
+$\operatorname{EvenWins}(a)$ (and we are done) or $\operatorname{OddWins}(a)$.  In the latter case, \Adam{} has a
+positional strategy $\tau$ winning from $a$.  Lifting $\tau$ to a history-dependent
+strategy and playing it against $s$, the joint play is won by both players --- a
+contradiction.
+\end{proof}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{The Sign Oracle}
+\label{sec:sign}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+The previous sections prove that the parity game is \emph{determined} and that the
+stopping-game value tells us who wins.  This section bridges to the algorithmic result:
+we do not compute the value $v$, but we show that a simple test (a \emph{sign oracle})
+based on $v$ can be used by an external machine to find the winner.
+
+\subsection{What is an oracle machine?}
+
+An \emph{oracle machine} has access to a black box: it can ask questions and receive
+answers.  Here, the machine will ask questions of the form
+\begin{quote}
+``At the point determined by prices $p$, is the Bellman update at coordinate $i$
+larger than the current value?''
+\end{quote}
+and receive a one-bit answer.  The machine never sees $v$ directly --- it only sees
+these signs.
+
+\subsection{Prices and the price point}
+
+\begin{tcolorbox}[intuitionbox={What are ``prices''?}]
+Think of ``prices'' as an auxiliary real-valued variable associated to each vertex,
+used by the upstream sign-recovery algorithm.  As the algorithm runs, it updates the
+prices iteratively, zeroing in on the sign of the hidden value.  At each step, it
+queries the oracle at the \emph{cheapest} vertex (the one minimising cost + price).
+
+In our setting, prices $p(j)$ define a rational point $x(p)$ near $1/2$, anchored so
+that the price-$a$ coordinate always maps to exactly $1/2$.  The algorithm only needs
+to know, at each queried coordinate, whether the Bellman operator increases that
+coordinate.
+\end{tcolorbox}
+
+Fix a start vertex $a$ and a priority bound $d$.  The \emph{cost bound} is
+$\bigR = 4 \cdot (8N)^d$.  It is designed so that $\bigR \cdot \stoprob_v \geq 4$
+for every vertex $v$ --- meaning the grid of size $1/\bigR$ is fine enough to
+``see'' the gap.
+
+\begin{definition}[Price point]
+Given prices $p : \FinN \to \Q$, the \emph{price point} is the rational vector
+\[
+  x_j(p) \;=\; \frac{1}{2} + \frac{p(j) - p(a)}{\bigR}.
+\]
+It is a small perturbation of $1/2$, anchored at $x_a(p) = 1/2$ regardless of prices.
+\end{definition}
+
+\begin{definition}[Oracle answer]
+For vertex $i$ and prices $p$, the oracle answers whether the Bellman operator
+\emph{increases} coordinate $i$ at the price point:
+\[
+  \operatorname{answer}(i,p) = \begin{cases}
+    \True & \text{if } \exists\, j \in \operatorname{Succ}(i): x_i < \operatorname{step}_i(x_j)
+           \quad (\Eve \text{ owns } i), \\
+    \True & \text{if } \forall\, j \in \operatorname{Succ}(i): x_i < \operatorname{step}_i(x_j)
+           \quad (\Adam \text{ owns } i), \\
+    \False & \text{otherwise.}
+  \end{cases}
+\]
+\end{definition}
+
+\subsection{Why this oracle is consistent}
+
+The upstream sign-recovery machine requires a \emph{consistency} property: at the
+vertex $i$ that minimises a hidden cost function $\operatorname{cost}(j) + p(j)$ over all $j$, the
+oracle must reliably return the correct sign.  We now define the hidden costs and prove
+this.
+
+\begin{definition}[Hidden costs]
+When \Eve{} wins (so $v(a) \geq 3/4$): $\operatorname{cost}^+(j) = \lfloor \bigR \cdot (1 - v(j)) \rfloor$.
+When \Adam{} wins (so $v(a) \leq 1/4$): $\operatorname{cost}^-(j) = \lfloor \bigR \cdot v(j) \rfloor$.
+Both lie in $\{0,\ldots,\bigR\}$ because $v(j) \in [0,1]$.
+\end{definition}
+
+\begin{tcolorbox}[intuitionbox={Why these costs?}]
+Think of $\operatorname{cost}^+(j)$ as a discretised version of the ``distance from 1'': vertices
+where $v(j)$ is large (good for \Eve) have small cost.  When \Eve{} wins (her value
+at $a$ is $\geq 3/4$), minimising cost + price forces the queried coordinate to be one
+where $v$ is large, and in that region the Bellman operator increases the coordinate ---
+so the oracle correctly returns \True.
+\end{tcolorbox}
+
+\begin{theorem}[Consistency --- \Eve{} wins, \texttt{Sign.lean}]\label{thm:answer_true}
+If $v(a) \geq 3/4$ and $i$ minimises $\operatorname{cost}^+(j) + p(j)$ over all vertices $j$,
+then $\operatorname{answer}(i, p) = \True$.
+\end{theorem}
+
+\begin{theorem}[Consistency --- \Adam{} wins, \texttt{Sign.lean}]\label{thm:answer_false}
+If $v(a) \leq 1/4$ and $i$ minimises $\operatorname{cost}^-(j) - p(j)$ over all vertices $j$,
+then $\operatorname{answer}(i, p) = \False$.
+\end{theorem}
+
+\begin{proof}[Proof of Theorem~\ref{thm:answer_true} (sketch)]
+Set $\iota = 1/\bigR$.  The floor in the definition of $\operatorname{cost}^+$ gives:
+\[
+  \iota \cdot \operatorname{cost}^+(j) \;\leq\; 1 - v(j) \;<\; \iota \cdot \operatorname{cost}^+(j) + \iota.
+\]
+Since $i$ minimises $\operatorname{cost}^+(j) + p(j)$:
+\[
+  \operatorname{cost}^+(i) + p(i) \;\leq\; \operatorname{cost}^+(j) + p(j) \quad\text{for all } j.
+\]
+Multiply by $\iota$ and use the floor bounds: this implies that the gap
+$v(j) - x_j < v(i) - x_i + \iota$ for all $j$ (each coordinate is not too far from
+$i$ in terms of the value minus the price point).
+
+Since $v(a) \geq 3/4$ and $x_a = 1/2$, we have $v(a) - x_a = 1/4$.  Tracking this
+through the minimality: $v(i) - x_i > 1/4 - \iota$.
+
+Now, $4\iota = 4/\bigR \leq \stoprob_i$ (by the design of $\bigR$).  A geometric
+calculation shows: when $v(i) - x(i)$ exceeds $1/4 - \iota$, the gap is large enough
+relative to the stopping probability that the Bellman sign at $v$ transfers to $x$.
+Concretely, if $v(i) \leq \operatorname{step}_i(v(j))$ for some $j$, then $x(i) < \operatorname{step}_i(x(j))$.
+Since $i$ is an \Eve-vertex and the fixed-point equation gives such $j$ with
+$v(i) = \operatorname{step}_i(v(j))$, the oracle returns \True.
+\end{proof}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{The Oracle Theorem}
+\label{sec:oracle}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\subsection{The oracle function in Lean}
+
+The oracle is a concrete, computable function.  Given a game $G$, a priority bound
+$d$, and a start vertex $a$, the oracle reads a binary query word, decodes a vertex
+index $i$ and a price vector $p$, and returns the one-bit answer.
+
+\begin{lstlisting}[caption={Oracle definition in \texttt{Oracle.lean}}]
+def replyBit (G : ParityGame N) (d : Nat) (a : Fin N) (w : Word) : Bool :=
+  match decodeQuery N w with
+  | some (i, prices) =>
+      if h : i < N then G.answer d a {val:=i, isLt:=h}
+                             (fun j => prices.getD j.val 0)
+                   else false
+  | none => false  -- malformed query gets false
+\end{lstlisting}
+
+The \texttt{decodeQuery} function parses the binary word: rational numbers are encoded
+as a sign bit followed by numerator and denominator in a self-delimiting (``framed'')
+binary format.  Lemmas in \texttt{Oracle.lean} confirm that encoding and decoding are
+inverses.
+
+\subsection{The oracle theorem}
+
+\begin{theorem}[Parity games, oracle version, \texttt{Oracle.lean}]\label{thm:oracle}
+There exist a bit-machine $p$ and constants $C, e$ such that for every parity game $G$
+on $N$ vertices with priorities $< d$, and every start vertex $a$:
+\begin{enumerate}[noitemsep]
+  \item $p$ halts within $C \cdot (5(N+1)(d+1))^e$ bit steps (using the oracle);
+  \item $p$ outputs $[\True]$ if \Eve{} wins from $a$, and $[\False]$ if \Adam{} wins.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}[Proof]
+The upstream theorem \texttt{PriceGame.extremalSignRecovery} (OpenAI library) provides
+a machine $p$ that works for any oracle satisfying the consistency property with cost
+bound $\bigR$.  Its budget is polynomial in $N$ and $\log\bigR$.
+
+By Theorems~\ref{thm:answer_true} and~\ref{thm:answer_false}, the parity game oracle
+\texttt{replyBit} satisfies this consistency property.  So $p$ can be applied
+directly.
+
+The budget simplification: $\bigR = 4(8N)^d$, so
+\[
+  \log\bigR \;\leq\; d(\log N + 4) + 3 \;\leq\; d(N + 4) \;\leq\; (d+1)(N+1) \cdot 5.
+\]
+Hence the budget $\text{poly}(N, \log\bigR) \leq C (5(N+1)(d+1))^e$ for some constants.
+\end{proof}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Procedures and the Final Turing Machine}
+\label{sec:proc}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+\subsection{Removing the oracle}
+
+Theorem~\ref{thm:oracle} still talks about an oracle.  In complexity theory,
+``polynomial time with an oracle'' is not the same as ``polynomial time'' (the oracle
+could be doing something hard).  The final step replaces the oracle with an explicit
+procedure.
+
+The oracle \texttt{replyBit} is not magical: it decodes a price vector and performs one
+Bellman comparison with rational arithmetic (compare two rational numbers of bounded
+size).  This is clearly polynomial-time computable.
+
+\begin{tcolorbox}[intuitionbox={The final composition}]
+The full algorithm is:
+\begin{enumerate}
+  \item Encode the parity game as a binary string (\texttt{startP}).
+  \item Repeat for a polynomial number of rounds (\texttt{Fuel.boundedReachable}):
+    \begin{enumerate}
+      \item The price machine picks a vertex $i$ and a price vector $p$.
+      \item Compute \texttt{replyBit} on the encoded game --- a simple rational
+            comparison (\texttt{stepP}).
+      \item Feed the answer back to the price machine.
+    \end{enumerate}
+  \item Read off the final bit (\texttt{extractP}).
+\end{enumerate}
+Each of the three phases is a \emph{Procedure} in the upstream bit-stack library
+sense: it runs in polynomial space and time.  The composition is again a Procedure,
+which can be converted to a Mathlib Turing machine.
+\end{tcolorbox}
+
+\subsection{Input encoding and size bounds}
+
+A \texttt{GameInstance} consists of a parity game $G$ on $N$ vertices and a start
+vertex $a$.  It is encoded as a bit string listing, for each vertex: the owner bit, the
+priority in unary, and the successor list in unary.
+
+\begin{lemma}[Input size bound, \texttt{Main.lean}]
+If $\ell$ is the encoding length, then $N \leq \ell$ and $d \leq \ell$ (the priority
+bound), and
+\[
+  \operatorname{inputSize}(N, \bigR) \;\leq\; \ell^2 + 5\ell + 5.
+\]
+\end{lemma}
+\begin{proof}
+Since priorities are in unary, each vertex's priority contributes at least $p_v$ bits.
+So $d \leq \ell$ and $N \leq \ell$.  Then $\log\bigR \leq d(N.\log_2 + 4) + 3 \leq
+\ell(\ell + 4)$, and $\operatorname{inputSize} = N + \log\bigR + 1 \leq \ell^2 + 5\ell + 5$.
+\end{proof}
+
+\subsection{The final statement}
+
+\begin{theorem}[Parity games are in $\mathsf{P}$, \texttt{Main.lean}]\label{thm:main}
+There is a Mathlib Turing machine that decides the winner of any parity game, in time
+polynomial in the encoding length.
+\end{theorem}
+
+In Lean:
+\begin{lstlisting}[caption={The final theorem}]
+theorem parityGames_in_P :
+    Nonempty (Turing.TM2ComputableInPolyTime GameInstance.encode
+      (fun b : Bool => [b]) GameInstance.winner)
+\end{lstlisting}
+
+\begin{proof}
+Compose \texttt{startP}, \texttt{stepP}, and \texttt{extractP} and iterate via
+\texttt{Fuel.boundedReachable}.  The \texttt{run\_spec} theorem (proved in
+\texttt{Main.lean}) verifies that the composed loop terminates within the polynomial
+bound \texttt{ticks}$(\ell)$ and outputs the correct answer.  The method
+\texttt{Procedure.toTM2} converts the whole thing to a Mathlib Turing machine.
+\end{proof}
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{A Complete Worked Example}
+\label{sec:example}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+The file \texttt{Check.lean} contains an executable example from the Lean code.  Let us
+walk through it in full detail.
+
+\subsection{The example game}
+
+\begin{lstlisting}[caption={\texttt{Check.lean}: a 3-vertex example}]
+def G3 : ParityGame 3 where
+  even := ![true, false, true]   -- Eve owns 0, 2; Adam owns 1
+  prio := ![1, 2, 3]             -- priorities: 0->1, 1->2, 2->3
+  edge := fun i j => (i.val, j.val) in
+            [(0,0),(0,1),(1,2),(2,1)]
+  total := by decide
+\end{lstlisting}
+
+\begin{center}
+\begin{tikzpicture}[
+    every node/.style={draw, circle, minimum size=9mm, font=\small\sffamily},
+    eve/.style={fill=blue!15},
+    adam/.style={fill=red!15, regular polygon, regular polygon sides=4, minimum size=11mm},
+    ->,>=Stealth, thick,
+  ]
+  \node[eve]  (v0) at (0,0)  {\textbf{0}};
+  \node[adam] (v1) at (3,0)  {\textbf{1}};
+  \node[eve]  (v2) at (6,0)  {\textbf{2}};
+
+  \draw (v0) edge[loop above] (v0);
+  \draw (v0) -- (v1);
+  \draw[bend left=25] (v1) to (v2);
+  \draw[bend left=25] (v2) to (v1);
+\end{tikzpicture}
+\end{center}
+
+\begin{center}
+\begin{tabular}{cccl}
+\toprule
+Vertex & Owner & Priority & Successors \\
+\midrule
+0 & \Eve  & 1 (odd)  & $\{0, 1\}$ \\
+1 & \Adam & 2 (even) & $\{2\}$ \\
+2 & \Eve  & 3 (odd)  & $\{1\}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Who wins?}
+
+Starting from vertex~0, \Eve{} can choose to stay at~0 (self-loop) or move to~1.
+\begin{itemize}
+  \item If \Eve{} stays forever at~0: the play $0,0,0,\ldots$ visits priority~1
+        infinitely often.  The minimum is~1 (odd) --- \Adam{} wins.
+  \item If \Eve{} moves to~1: \Adam{} must move to~2 (the only option), and then
+        \Eve{} must move back to~1.  The play is $0,1,2,1,2,\ldots$, visiting
+        priorities $\{1,2,3\}$ infinitely often.  The minimum is~1 (odd) ---
+        \Adam{} wins.
+\end{itemize}
+No matter what \Eve{} does, \Adam{} wins from vertex~0.
+
+However, consider starting from vertex~1: the play is $1,2,1,2,\ldots$, priorities
+$2$ and $3$ forever, minimum~$2$ (even) --- \Eve{} wins from vertex~1!
+
+\subsection{The oracle at work}
+
+The stopping game has $N=3$ vertices, $d = 4$ (priorities $< 4$), so
+$t = \frac{1}{24}$ and $\bigR = 4 \cdot (8 \cdot 3)^4 = 4 \cdot 24^4 = 1\,327\,104$.
+
+The Lean code evaluates:
+\begin{lstlisting}[numbers=none]
+#eval ParityGame.bigR 3 4   -- = 1327104
+#eval replyBit G3 4 0 (priceQuery (N:=3) 0 ![0, 0, 0])
+#eval replyBit G3 4 0 (priceQuery (N:=3) 1 ![0, 0, 0])
+#eval replyBit G3 4 0 (priceQuery (N:=3) 0 ![0, 700000, 700000])
+\end{lstlisting}
+
+\paragraph{Query 1: vertex 0, prices all zero.}
+The price point is $x_j = 1/2$ for all $j$ (all prices equal, anchored at $a=0$).
+Vertex~0 is owned by \Eve.  She can move to~0 (self-loop) or to~1.
+\begin{align*}
+  \operatorname{step}_0(x_0) &= \stoprob_0 \cdot 0 + (1-\stoprob_0) \cdot \tfrac{1}{2}
+                     \approx \tfrac{1}{2}. \quad \text{(priority 1, reward 0)}\\
+  \operatorname{step}_0(x_1) &= \stoprob_0 \cdot 0 + (1-\stoprob_0) \cdot \tfrac{1}{2}
+                     \approx \tfrac{1}{2}.
+\end{align*}
+Both give approximately $1/2$, the same as $x_0 = 1/2$.  Is there a successor $j$ with
+$x_0 < \operatorname{step}_0(x_j)$?  Since reward at vertex~0 is $r_0 = 0$ (priority~1 is odd)
+and both successors have value $\approx 1/2$, we get $\operatorname{step}_0(1/2) \approx 1/2$, so
+$x_0 \not< \operatorname{step}_0(x_j)$.  The oracle returns \textbf{\False}.
+
+This makes sense: at all-zero prices, \Adam{} wins from vertex~0 (value $\leq 1/4$),
+so the Bellman operator does not increase at the minimum-cost coordinate.
+
+\paragraph{Query 2: vertex 1, prices all zero.}
+Vertex~1 is owned by \Adam.  It has only one successor: vertex~2.
+\begin{align*}
+  \operatorname{step}_1(x_2) &= \stoprob_1 \cdot 1 + (1-\stoprob_1) \cdot \tfrac{1}{2}
+                     \approx t^3 + \tfrac{1}{2} > \tfrac{1}{2} = x_1.
+\end{align*}
+(Priority~2 is even, so reward is~1.)  The oracle checks: is $x_1 < \operatorname{step}_1(x_j)$
+for all $j$?  Yes --- there is only one successor and the step is strictly above $1/2$.
+The oracle returns \textbf{\True}.
+
+This is consistent with \Eve{} winning from vertex~1 (value $\geq 3/4$): the Bellman
+operator increases at vertex~1 at prices zero.
+
+\paragraph{Query 3: vertex 0, prices $(0, 700000, 700000)$.}
+Now $p(1) = p(2) = 700\,000$ while $p(0) = 0$.  The price point is:
+\[
+  x_1 = \tfrac{1}{2} + \frac{700\,000}{\bigR} \approx \tfrac{1}{2} + 0.527,
+  \quad x_2 = x_1, \quad x_0 = \tfrac{1}{2}.
+\]
+Vertex~0 (\Eve) has successors $\{0, 1\}$.  The step at the high-priced successor~1
+is now:
+$\operatorname{step}_0(x_1) \approx (1-\stoprob_0)(1/2 + 0.527) > 1/2 = x_0$.
+So \Eve{} has a successor $j=1$ with $x_0 < \operatorname{step}_0(x_j)$.  The oracle returns
+\textbf{\True}.
+
+This shows how the price vector shifts which coordinate the machine considers
+``cheapest'' and what the oracle returns there.  The price machine iterates such
+queries to home in on the winning answer.
+
+\subsection{Summary of the example}
+
+The oracle queries are cheap (one rational comparison each), and after polynomially
+many of them the sign-recovery machine determines that vertex~0 is in \Adam's winning
+region.  The final Turing machine outputs \texttt{false} for the input encoding of
+$(G_3, \text{start}=0)$.
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Axioms and Trust}
+\label{sec:axioms}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+The file \texttt{Check.lean} prints the axiom report:
+
+\begin{lstlisting}[numbers=none]
+#print axioms parityGames_in_P
+\end{lstlisting}
+
+The output confirms the development uses only three standard axioms:
+\begin{enumerate}[noitemsep]
+  \item \textbf{Propositional extensionality}: two propositions that are logically
+        equivalent are equal as terms (standard in classical mathematics).
+  \item \textbf{Function extensionality}: two functions that agree on all inputs are
+        equal (also standard, true in all reasonable set-theoretic foundations).
+  \item \textbf{Axiom of choice}: given a family of non-empty sets, there is a
+        function picking one element from each.  Used for the Banach fixed-point
+        theorem and the choice of optimal strategies.
+\end{enumerate}
+
+No other classical principles (e.g.\ excluded middle for arbitrary propositions) are
+assumed beyond what these three entail.  In particular, the proof does not use any
+special axiom about Turing machines or computational models --- those are defined and
+reasoned about entirely within standard Lean/Mathlib.
+
+%% ═══════════════════════════════════════════════════════════════════════════
+\section{Conclusion}
+\label{sec:concl}
+%% ═══════════════════════════════════════════════════════════════════════════
+
+This project mechanically verifies three results at once:
+
+\begin{center}
+\renewcommand{\arraystretch}{1.4}
+\begin{tabular}{p{3.5cm} p{8cm}}
+\toprule
+\textbf{Result} & \textbf{What it says} \\
+\midrule
+Positional determinacy & Each player has a \emph{memoryless} optimal strategy;
+                          no history is needed. \\[2pt]
+Parity games in $\mathsf{P}$ & A fixed Turing machine decides the winner in time
+                               polynomial in the encoding length. \\[2pt]
+Machine verification & Every step is checked by Lean~4/Mathlib under only the
+                       three standard axioms. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{The key mathematical idea.}
+The \emph{stopping-game reduction} is elegant: assign exponentially decaying stopping
+probabilities to vertices based on their priority.  The resulting Bellman fixed point
+stays far from $1/2$, cleanly separating the two players' winning regions.  The energy
+estimate (Lemma~\ref{lem:loss_le_quarter}) is the core calculation, using only the
+segment bound and elementary arithmetic.
+
+\paragraph{The key algorithmic idea.}
+The value is never computed --- only its \emph{sign} at a probe point is queried, via a
+single Bellman comparison.  The upstream extremal sign-recovery machine does the rest.
+This avoids solving a linear program explicitly, yet still runs in polynomial time.
+
+\paragraph{Dependencies.}
+\begin{itemize}[noitemsep]
+  \item \href{https://github.com/openai/math}{OpenAI Lean library} (\texttt{OAI/}
+        folder): strongly polynomial LP, extremal sign recovery, bit-stack
+        procedures.  Apache~2.0 licence, copied verbatim.
+  \item \href{https://github.com/leanprover-community/mathlib4}{Mathlib4}:
+        Banach fixed-point theorem, Turing machine definitions, finset
+        combinatorics, rational arithmetic.
+\end{itemize}
+
+\end{document}
